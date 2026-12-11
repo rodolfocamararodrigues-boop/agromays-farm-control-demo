@@ -363,6 +363,7 @@ function validateUnique(s,table,r){
 function insert(s,table,r){
  if(table==='documents')s.documents??=[];
  if(!validateUnique(s,table,r))return;
+ if(table==='rent')validateRentCost(s,r);
  if(r.stockEffect)window.FarmStock.apply(s,r);
  removeReclassified(s,r);
  s[table].push(r);
@@ -403,12 +404,21 @@ function info(table,r){
  if(table==='apps')return [['Propriedade',farm(r.farm)],['Safra',r.season],['Data',dia(r.day)],['Área aplicada',fmt(r.area)+' ha'],['Talhão',r.plant?plant(r.plant)?.name:''],['Operador',r.person],['Máquina',r.machine],['Produto',r.product],['Quantidade',r.qty?fmt(r.qty)+' '+r.unit:'']];
  return [['Propriedade',farm(r.farm)],['Natureza da área',state.farms.find(f=>f.id===r.farm)?.nature],['Vínculo',r.rule],['Natureza do lançamento',r.nature],['Vigência',dia(r.start)+' a '+dia(r.end)],['Condição',r.term],['Vencimento',dia(r.due)],['Quantidade original',fmt(r.qty)+' '+r.unit],['Preço fixado',r.price?brl(r.price)+'/sc':''],['Fonte e data',r.source?`${r.source} · ${dia(r.rateDay)}`:''],['Valor da parcela',brl(r.cents)],['Pagamento',r.paid?dia(r.paid):'Em aberto']];
 }
-events.origin=arg=>{const [t,id]=arg.split('/'),r=state[t].find(x=>x.id===id);modal(tables[t],facts(info(t,r))+photoView(r)+`<div class="actions">${t==='expenses'?button('Registrar etapa','stage',id):''}${t==='rent'&&!r.paid?button('Registrar pagamento','pay',id):''}${button('Fechar','close')}</div>`);};
+events.origin=arg=>{
+ const [t,id]=arg.split('/'),r=state[t]?.find(x=>x.id===id);
+ if(!r||!canSeePhoto(r))throw Error('Registro indisponível para este perfil.');
+ const rentManager=t==='rent'&&photoSession()?.role==='admin';
+ const items=[...info(t,r),...documentDestination(r)];
+ const expense=r.expenseId&&state.expenses.find(x=>x.id===r.expenseId);
+ if(t==='rent')items.push(['Nota que registrou o custo',expense&&[expense.doc,expense.supplier].filter(Boolean).join(' · ')],['Classificação no mapa',r.areaId?(r.expenseId?'Considerar a nota vinculada uma vez':'Parcela externa na área indicada'):'Somente na agenda']);
+ const actions=(t==='expenses'?button('Registrar etapa','stage',id):'')+(rentManager&&externalRent(r)?button('Classificar custo da parcela','rentClassify',id):'')+(rentManager&&!r.paid?button('Registrar pagamento','pay',id):'');
+ modal(tables[t],facts(items)+photoView(r)+'<div class="actions">'+actions+button('Fechar','close')+'</div>');
+};
 events.feedback=()=>{form('Opinar sobre '+titles[active],field('kind','O que deseja fazer?','select','Alterar',['Manter','Alterar','Acrescentar','Retirar','Tirar uma dúvida'])+field('text','Seu recado para o grupo','textarea'),'Preparar recado',d=>{const text=titles[active]+' · '+d.kind+' — '+d.text.trim();mutate(s=>s.notes.push({id:uid(),text}));modal('Recado para o grupo',`<p class="hint">Copie este texto e cole no grupo Farm Control. Também pode mandar áudio ou foto da tela.</p><textarea id="reply" readonly>${esc(text)}</textarea><div class="actions">${button('Copiar recado','copy','','primary')}</div>`);});};
 events.copy=async()=>{const area=$('#reply');area.select();if(navigator.clipboard?.writeText)try{await navigator.clipboard.writeText(area.value);note('Recado copiado.');return;}catch{}if(document.execCommand('copy'))note('Recado copiado.');else note('Texto selecionado. Use a opção Copiar do navegador.');};
 screens.campo=()=>fieldBook();
 function expRows(list){return ledger(list);}
-screens.despesas=()=>heading('Despesas e notas','Cada nota tem um valor total e pode atender mais de uma propriedade.',button('Nova despesa','expense','','primary'))+metrics([['Custo registrado',brl(sum(state.expenses,x=>x.cents))],['A classificar',brl(sum(state.expenses,x=>x.cents-sum(x.alloc,a=>a.cents)))]])+panel('Documentos de origem',expRows(state.expenses));
+screens.despesas=()=>{const expenses=state.expenses.filter(canSeePhoto);return heading('Despesas e notas','Cada nota tem um valor total e pode atender mais de uma propriedade.',button('Nova despesa','expense','','primary'))+metrics([['Custo registrado',brl(sum(expenses,x=>x.cents))],['A classificar',brl(sum(expenses,x=>x.cents-sum(x.alloc,a=>a.cents)))]])+panel('Documentos de origem',expRows(expenses));};
 events.expense=(machine='',capture=null)=>{form(machine?'Manutenção da máquina':'Nova despesa',
  field('farm','Destino','select','ipe',[...farms(),['','A classificar'],['split','Dividir entre duas propriedades']])+
  field('season','Safra','select',state.seasons[0],state.seasons)+field('day','Data da nota','date',dateDemo)+field('supplier','Fornecedor')+
@@ -422,7 +432,7 @@ events.expense=(machine='',capture=null)=>{form(machine?'Manutenção da máquin
  else if(window.FarmStock)$('#work .grid').insertAdjacentHTML('beforeend',window.FarmStock.controls());
 };
 events.stage=id=>{form('Registrar etapa',field('stage','Etapa','select','Recebimento',['Pedido','Nota','Recebimento','Aplicação','Pagamento'])+field('day','Data','date',dateDemo),'Registrar',d=>{const r=state.expenses.find(e=>e.id===id);edit('expenses',id,{steps:[...(r.steps||[]),d],status:d.stage==='Pagamento'?'Paga':r.status},'Registro de '+d.stage);close();render();});};
-screens.romaneios=()=>heading('Romaneios','Uma carga por documento. A quantidade fica na unidade declarada.',button('Nova carga','ticket','','primary'))+panel('Cargas registradas',rows(state.tickets.map(r=>[r.issuer+' · '+r.number,r.season+' · '+r.parts.map(p=>plant(p.plant).name).join(' / '),fmt(sum(r.parts,p=>p.qty))+' '+r.unit,'origin','tickets/'+r.id])));
+screens.romaneios=()=>heading('Romaneios','Uma carga por documento. A quantidade fica na unidade declarada.',button('Nova carga','ticket','','primary'))+panel('Cargas registradas',rows(state.tickets.filter(canSeePhoto).map(r=>[r.issuer+' · '+r.number,r.season+' · '+r.parts.map(p=>plant(p.plant).name).join(' / '),fmt(sum(r.parts,p=>p.qty))+' '+r.unit,'origin','tickets/'+r.id])));
 events.ticket=(plantId='',capture=null)=>{const season=plant(plantId)?.season||state.seasons[0];form('Nova carga',field('season','Safra','select',season,state.seasons)+field('plant','Talhão de origem','select',plantId,optionsPlants('',season))+field('day','Data','date',dateDemo)+field('issuer','Emissor')+field('number','Número do romaneio')+field('qty','Quantidade líquida total','decimal')+field('unit','Unidade original','select','sc',['sc','kg'])+field('mixed','Origem da carga','select','Uma área',['Uma área','Dois talhões confirmados'])+`<div class="grid full" hidden id="split">${field('plant2','Segundo talhão','select','',optionsPlants('',state.seasons[0]),false)}${field('qty2','Quantidade confirmada do segundo talhão','decimal','',[],false)}</div>`+field('photo','Foto fictícia do romaneio','file','',[],false)+`<label class="check"><input type="checkbox" name="sample">Usar a imagem de exemplo</label>`,
  'Conferir carga',async d=>{const qty=number(d.qty);let parts=[{plant:d.plant,qty}];if(d.mixed.startsWith('Dois')){const q=number(d.qty2);if(q>=qty||d.plant===d.plant2||plant(d.plant).crop!==plant(d.plant2).crop)throw Error('Confirme dois talhões distintos da mesma cultura e quantidades que fechem com a carga.');parts=[{plant:d.plant,qty:Math.round((qty-q)*1000)/1000},{plant:d.plant2,qty:q}];}const photo=await photoData(d.photo)||(d.sample?'exemplo':'');if(!photo&&!capture)throw Error('Anexe a foto fictícia ou marque a imagem de exemplo.');const r={id:uid(),day:d.day,issuer:d.issuer,number:d.number,season:d.season,unit:d.unit,parts,photo};review('tickets',r,info('tickets',r),capture);});
  $('#fc-mixed').onchange=e=>$('#split').hidden=!e.target.value.startsWith('Dois');$('#fc-season').onchange=e=>{for(const id of ['#fc-plant','#fc-plant2'])$(id).innerHTML=optionsPlants('',e.target.value).map(([k,n])=>`<option value="${esc(k)}">${esc(n)}</option>`).join('');};if(capture)prefillPhotoForm('tickets',capture);};
@@ -443,7 +453,79 @@ screens.aplicacoes=()=>heading('Aplicações','Registre a operação na propried
 events.apply=()=>{form('Nova aplicação',field('farm','Propriedade','select',state.farms[0].id,farms())+field('season','Safra','select',state.seasons[0],state.seasons)+field('plant','Talhão (opcional)','select','',[['','Toda a propriedade'],...optionsPlants(state.farms[0].id,state.seasons[0])],false)+field('day','Data','date',dateDemo)+field('area','Área aplicada (ha)','decimal')+field('person','Operador')+field('machine','Máquina','select','',[['','Sem máquina'],...state.machines],false)+field('product','Produto (opcional)','text','',[],false)+field('qty','Quantidade de produto','decimal','',[],false)+field('unit','Unidade','select','L',['L','kg','un']),'Conferir aplicação',d=>{if(Boolean(d.product.trim())!==Boolean(d.qty.trim()))throw Error('Informe o produto e a quantidade juntos.');const r={...d,id:uid(),area:number(d.area),qty:d.qty?number(d.qty):null};review('apps',r,info('apps',r));});const update=()=>$('#fc-plant').innerHTML=[['','Toda a propriedade'],...optionsPlants($('#fc-farm').value,$('#fc-season').value)].map(([k,n])=>`<option value="${esc(k)}">${esc(n)}</option>`).join('');$('#fc-farm').onchange=$('#fc-season').onchange=update;};
 const rentStatus=r=>r.paid?'Paga':r.due<dateDemo?'Vencida':'A vencer';
 screens.renda=()=>heading('Renda e parcelas','A agenda segue as datas informadas em cada contrato ou política interna.',button('Nova parcela','rent','','primary'))+metrics([['Externo em aberto',brl(sum(state.rent.filter(r=>!r.paid&&r.nature==='Desembolso externo'),r=>r.cents))],['Gerencial em aberto',brl(sum(state.rent.filter(r=>!r.paid&&r.nature==='Gerencial interna'),r=>r.cents))]])+panel('Agenda de vencimentos',rentAgenda())+`<p class="hint">Data de referência da demonstração: ${dia(dateDemo)}.</p>`;
-events.rent=()=>{form('Nova parcela de renda',field('farm','Propriedade','select','',farms())+field('rule','Contrato ou política interna')+field('nature','Natureza do lançamento','select','',['Gerencial interna','Desembolso externo'])+field('term','Condição','select','',['Mensal em sacas','Total em reais parcelado','Por safra de soja','Por safra de milho'])+field('start','Início da vigência','date','2026-07-01')+field('end','Fim da vigência','date','2027-06-30')+field('due','Vencimento desta parcela','date','2026-12-20')+field('unit','Unidade contratada','select','sc',['sc','R$'])+field('qty','Quantidade ou valor desta parcela','decimal')+`<div class="grid full" id="conversion">${field('price','Preço por saca (R$)','decimal','',[],false)}${field('rateDay','Data da cotação','date',dateDemo,[],false)}${field('source','Fonte da cotação','text','',[],false)}</div>`,'Conferir parcela',d=>{if(d.end<d.start)throw Error('Confira a vigência.');const sacks=d.unit==='sc';if(sacks&&(!d.source.trim()||!d.rateDay))throw Error('Informe a fonte e a data da cotação.');const q=number(d.qty,sacks?3:2),price=sacks?cents(d.price):null;const r={...d,id:uid(),qty:q,price,source:sacks?d.source:'',rateDay:sacks?d.rateDay:'',cents:sacks?Math.round(Math.round(q*1000)*price/1000):cents(d.qty),paid:''};review('rent',r,info('rent',r));});$('#fc-unit').onchange=e=>$('#conversion').hidden=e.target.value!=='sc';};
+const externalRent=r=>r.nature==='Desembolso externo';
+function rentNoteMatches(s,r,expense){
+ if(!expense||expense.cents!==r.cents||expense.stockEffect||s.stockMoves?.some(m=>m.expenseId===expense.id))return false;
+ const allocations=expense.alloc||[];
+ if(!allocations.length||allocations.some(a=>a.farm!==r.farm||(a.areaId&&a.areaId!==r.areaId))||sum(allocations,a=>a.cents)!==r.cents)return false;
+ if(expense.areaId&&expense.areaId!==r.areaId)return false;
+ return ![...s.rent,...s.queue.filter(x=>x.table==='rent').map(x=>x.r)].some(row=>row.id!==r.id&&row.expenseId===expense.id);
+}
+function validateRentCost(s,r){
+ if(!r.areaId&&!r.expenseId)return;
+ if(!externalRent(r))throw Error('Somente parcelas externas podem entrar no custo de uma área.');
+ if(!window.FarmMap?.areas().some(a=>a.id===r.areaId&&a.farm===r.farm))throw Error('Escolha uma área da propriedade do contrato.');
+ if(!Number.isSafeInteger(r.cents)||r.cents<=0)throw Error('Confirme o valor em reais da parcela.');
+ if(r.expenseId&&!rentNoteMatches(s,r,s.expenses.find(x=>x.id===r.expenseId)))throw Error('A nota deve ter o mesmo valor, propriedade e área, sem movimento de estoque ou vínculo com outra parcela.');
+}
+const rentCostFields=()=>'<fieldset class="grid full" id="rent-cost"><legend>Classificação no custo por área</legend>'+
+ field('areaId','Área de custo','select','',[],false)+field('expenseId','Nota que já registrou o custo (opcional)','select','',[],false)+
+ '<p class="full hint">Ao escolher a área, a parcela externa entra no custo pelo valor em reais. Se a nota já existe, vincule-a para contar o valor uma vez. A agenda continua controlando o pagamento.</p></fieldset>';
+function rentSelectors(record){
+ const el=$('#work'),area=el.elements.areaId,note=el.elements.expenseId;
+ if(!area||!note)return;
+ function redraw(first=false){
+   const data=record||Object.fromEntries(new FormData(el));
+   const farmId=data.farm, nature=data.nature;
+   const areaValue=first&&record?record.areaId:area.value,noteValue=first&&record?record.expenseId:note.value;
+   const external=nature==='Desembolso externo';
+   $('#rent-cost').hidden=!external;area.disabled=!external;note.disabled=!external;
+   const areas=external?(window.FarmMap?.areas()||[]).filter(a=>a.farm===farmId):[];
+   area.replaceChildren(new Option('Somente na agenda',''),...areas.map(a=>new Option(a.name,a.id)));
+   if(areas.some(a=>a.id===areaValue))area.value=areaValue;
+   let value=record?.cents;
+   if(!record)try{value=data.unit==='sc'?Math.round(Math.round(number(data.qty)*1000)*cents(data.price)/1000):cents(data.qty);}catch{}
+   const draft={...data,areaId:area.value,cents:value};
+   const notes=area.value?state.expenses.filter(x=>rentNoteMatches(state,draft,x)):[];
+   note.replaceChildren(new Option('Sem nota vinculada',''),...notes.map(x=>new Option([x.doc,x.supplier,brl(x.cents)].filter(Boolean).join(' · '),x.id)));
+   if(notes.some(x=>x.id===noteValue))note.value=noteValue;
+   note.disabled=!external||!area.value;
+ }
+ el.addEventListener('change',e=>{if(['nature','farm','areaId','unit','qty','price'].includes(e.target.name))redraw();});
+ redraw(true);
+}
+events.rent=()=>{
+ const manager=photoSession()?.role==='admin';
+ const body=field('farm','Propriedade','select','',farms())+field('rule','Contrato ou política interna')+field('nature','Natureza do lançamento','select','',['Gerencial interna','Desembolso externo'])+field('term','Condição','select','',['Mensal em sacas','Total em reais parcelado','Por safra de soja','Por safra de milho'])+field('start','Início da vigência','date','2026-07-01')+field('end','Fim da vigência','date','2027-06-30')+field('due','Vencimento desta parcela','date','2026-12-20')+field('unit','Unidade contratada','select','sc',['sc','R$'])+field('qty','Quantidade ou valor desta parcela','decimal')+`<div class="grid full" id="conversion">${field('price','Preço por saca (R$)','decimal','',[],false)}${field('rateDay','Data da cotação','date',dateDemo,[],false)}${field('source','Fonte da cotação','text','',[],false)}</div>`;
+ form('Nova parcela de renda',body+(manager?rentCostFields():''),'Conferir parcela',d=>{
+   if(d.end<d.start)throw Error('Confira a vigência.');
+   const sacks=d.unit==='sc';
+   if(sacks&&(!d.source.trim()||!d.rateDay))throw Error('Informe a fonte e a data da cotação.');
+   const qty=number(d.qty,sacks?3:2),price=sacks?cents(d.price):null;
+   const r={...d,id:uid(),qty,price,source:sacks?d.source:'',rateDay:sacks?d.rateDay:'',cents:sacks?Math.round(Math.round(qty*1000)*price/1000):cents(d.qty),paid:''};
+   if(r.areaId||r.expenseId)window.FarmDemoSession.requireAdmin();
+   validateRentCost(state,r);review('rent',r,info('rent',r));
+ });
+ $('#fc-unit').onchange=e=>$('#conversion').hidden=e.target.value!=='sc';if(manager)rentSelectors();
+};
+events.rentClassify=id=>{
+ window.FarmDemoSession.requireAdmin();
+ const r=state.rent.find(x=>x.id===id);
+ if(!r||!externalRent(r))throw Error('Escolha uma parcela externa.');
+ form('Classificar custo da parcela',facts([['Contrato',r.rule],['Propriedade',farm(r.farm)],['Valor',brl(r.cents)]])+rentCostFields()+field('reason','Motivo da classificação ou mudança','textarea'),'Guardar classificação',async d=>{
+   window.FarmDemoSession.requireAdmin();
+   if(!d.reason.trim())throw Error('Informe o motivo da classificação.');
+   const save=()=>mutate(s=>{
+     const current=s.rent.find(x=>x.id===id);
+     if(!current||!externalRent(current))throw Error('Parcela indisponível.');
+     const before=clone(current),next={...current,areaId:d.areaId||'',expenseId:d.expenseId||''};
+     validateRentCost(s,next);Object.assign(current,next);
+     audit(s,'Classificação','rent',id,before,clone(current),d.reason.trim());
+   });
+   if(navigator.locks)await navigator.locks.request('farm-control-gravacao',save);else save();
+   close();render();note('Classificação da parcela guardada.');
+ });rentSelectors(r);
+};
 events.pay=id=>form('Registrar pagamento de controle',field('day','Data do pagamento','date',dateDemo),'Confirmar pagamento',d=>{edit('rent',id,{paid:d.day},'Pagamento informado pelo gestor');close();render();note('Pagamento registrado na demonstração.');});
 screens.maquinas=()=>{const m=filter.machine,exp=state.expenses.filter(r=>r.machine===m),fuel=state.diesel.filter(r=>r.machine===m&&r.type==='Abastecimento');const total=sum(exp,r=>r.cents),al=sum(exp,r=>sum(r.alloc,a=>a.cents));return heading('Centro de máquinas','Siga o custo da máquina até a despesa e os destinos.',button('Lançar manutenção','expense',m,'primary'))+filters([['machine','Máquina',state.machines]])+metrics([['Despesas da máquina',brl(total)],['Distribuído',brl(al)],['A distribuir',brl(total-al)]])+panel('Manutenção, peças e serviços',expRows(exp))+panel('Abastecimentos',rows(fuel.map(r=>[farm(r.farm),dia(r.day)+' · '+r.person,fmt(r.liters)+' L','origin','diesel/'+r.id])))+`<p class="hint">Custo por hora: não apurado. É preciso confirmar as horas de uso.</p>`;};
 function productivity(season,crop){
@@ -482,7 +564,13 @@ screens.cadastros=()=>heading('Cadastros','Prepare as áreas, os plantios e os e
 events.farmview=id=>modal('Áreas de '+farm(id),facts(state.plants.filter(p=>p.farm===id).map(p=>[p.name+' · '+p.season,p.crop+' · '+(p.variety||'Variedade a informar')+' · '+(p.ha?fmt(p.ha)+' ha colhidos':'Área a confirmar')]))+`<p class="hint">Área de custeio por safra: ${esc(state.costArea.filter(a=>a.farm===id).map(a=>a.season+' · '+fmt(a.ha)+' ha').join(' / ')||'A confirmar')}.</p>`);
 events.register=()=>{const types=['Propriedade','Talhão e plantio','Safra','Cultura','Máquina','Tanque','Área de custeio'];modal('Escolha o cadastro',`<div class="actions">${types.map(t=>button(t,'regform',t)).join('')}</div>`);};
 events.regform=t=>{const plot=t==='Talhão e plantio',area=t==='Área de custeio',tank=t==='Tanque';form('Cadastrar '+t.toLowerCase(),(area?'':field('name','Nome'))+(t==='Propriedade'?field('nature','Natureza da área','select','',['Própria','Arrendada','Parceria','A confirmar']):'')+((plot||area)?field('farm','Propriedade','select','',farms())+field('season','Safra','select','',state.seasons):'')+(plot?field('crop','Cultura','select','',state.crops)+field('variety','Variedade (opcional)','text','',[],false):'')+((plot||area||tank)?field('amount',tank?'Saldo inicial (L)':plot?'Área colhida (ha), se conhecida':'Área de custeio confirmada (ha)','decimal','',[],!plot):''),'Guardar cadastro',d=>{mutate(s=>{const name=(d.name||'').trim();if(t==='Propriedade'){if(s.farms.some(f=>f.name.toLowerCase()===name.toLowerCase()))throw Error('Propriedade já cadastrada.');s.farms.push({id:uid(),name,nature:d.nature});}else if(plot){if(s.plants.some(p=>p.farm===d.farm&&p.season===d.season&&p.crop===d.crop&&p.name.toLowerCase()===name.toLowerCase()))throw Error('Plantio já cadastrado.');s.plants.push({id:uid(),name,farm:d.farm,season:d.season,crop:d.crop,variety:d.variety,ha:d.amount?number(d.amount):null});}else if(area){const old=s.costArea.find(a=>a.farm===d.farm&&a.season===d.season);if(old)throw Error('Já existe área de custeio neste recorte.');s.costArea.push({farm:d.farm,season:d.season,ha:number(d.amount)});}else if(tank){if(s.tanks.some(x=>x.name===name))throw Error('Tanque já cadastrado.');s.tanks.push({name,opening:number(d.amount,3,true)});}else{const a=s[t==='Máquina'?'machines':t==='Safra'?'seasons':'crops'];if(a.includes(name))throw Error('Nome já cadastrado.');a.push(name);}});close();render();note('Cadastro guardado.');});};
-screens.historico=()=>heading('Conferência e histórico','Veja o documento e registre uma correção com o motivo.')+panel('Conferir uma nota',rows(state.expenses.map(r=>[r.supplier,r.doc,brl(r.cents),'correction',r.id])))+panel('Trilha de alterações',rows(state.audit.map(a=>[a.action+' · '+tables[a.table],a.reason,new Date(a.at).toLocaleDateString('pt-BR'),'audit',a.id])));
+screens.historico=()=>{
+ const admin=photoSession()?.role==='admin';
+ const log=state.audit.filter(a=>admin||a.after?.actorId&&canSeePhoto(a.after));
+ return heading('Conferência e histórico','Consulte seus registros. O administrador pode corrigir documentos e decidir duplicidades.')+
+   (admin?panel('Conferir uma nota',rows(state.expenses.map(r=>[r.supplier,r.doc,brl(r.cents),'correction',r.id]))):'')+
+   panel('Trilha de alterações',rows(log.map(a=>[a.action+' · '+(tables[a.table]||'Cadastro'),a.reason,new Date(a.at).toLocaleDateString('pt-BR'),'audit',a.id])));
+};
 events.correction=id=>{const r=state.expenses.find(x=>x.id===id);form('Conferir e corrigir nota',field('supplier','Fornecedor','text',r.supplier)+field('doc','Número do documento','text',r.doc,[],false)+field('reason','Por que corrigir?','textarea'),'Guardar correção',d=>{if(!d.reason.trim())throw Error('Informe o motivo.');edit('expenses',id,{supplier:d.supplier,doc:d.doc},d.reason);close();render();});};
 events.audit=id=>{const a=state.audit.find(x=>x.id===id);modal('Detalhe do histórico',facts([['Autor',a.actor],['Data e hora',new Date(a.at).toLocaleString('pt-BR')],['Motivo',a.reason]])+(a.before?panel('Antes',facts(info(a.table,a.before))):'')+panel('Depois',facts(info(a.table,a.after))));};
 
@@ -502,7 +590,7 @@ function atlas(plots){
  </section>`;
 }
 events.plot=id=>{
- const p=plant(id);modal('Talhão '+p.name,facts([['Propriedade',farm(p.farm)],['Safra',p.season],['Cultura',p.crop],['Variedade',p.variety],['Área colhida',fmt(p.ha)+' ha']])+`<div class="actions">${button('Lançar carga deste talhão','ticket',id,'primary')}${button('Ver romaneios','plantdocs',id)}</div>`);
+ const p=plant(id);modal('Talhão '+p.name,facts([['Propriedade',farm(p.farm)],['Safra',p.season],['Cultura',p.crop],['Variedade',p.variety],['Área colhida',fmt(p.ha)+' ha']])+`<div class="actions">${button('Ver área no mapa','openMap',id,'primary')}${button('Lançar carga deste talhão','ticket',id)}${button('Ver romaneios','plantdocs',id)}</div>`);
 };
 events.launch=()=>modal('Novo lançamento',`<div class="quick-list">${button('Adicionar por foto','capturePhoto','','quick-action')}${shortcuts.map(([id,act,t])=>button(t,act,'','quick-action')).join('')}</div>`);
 events.more=()=>modal('Ferramentas do Farm Control',`<div class="tool-sheet">${toolsList.map(([id,g,n])=>button(n,'destination',id,'quick-action')).join('')}</div>`);
@@ -893,6 +981,45 @@ function rentAgenda(){
       allocated.forEach(share => add({ ...entry, cents: share.cents }, share.areaId));
       if (!allocated.length || partial !== entry.cents) add({ ...entry, cents: entry.cents - partial }, '');
     }
+    const expenses = new Map((data.expenses || []).map(r => [r.id,r]));
+    const linked = new Map();
+    for (const rent of data.rent || []) {
+      const area=list.find(a=>a.id===rent.areaId);
+      if(rent.nature!=='Desembolso externo' || !area || area.farm!==rent.farm) continue;
+      if(expenses.has(rent.expenseId)) {
+        if(!linked.has(rent.expenseId))linked.set(rent.expenseId,[]);
+        linked.get(rent.expenseId).push(rent);
+      } else {
+        add({source:'rent',id:rent.id,title:'Arrendamento · '+(rent.rule||'Parcela externa'),
+          day:rent.due,cents:Number.isSafeInteger(rent.cents)&&rent.cents>=0?rent.cents:null},area.id);
+      }
+    }
+    for(const [expenseId,contracts] of linked) {
+      // Vínculos antigos inconsistentes conservam o lançamento original para conferência.
+      const lines=entries.filter(r=>r.source==='expense'&&r.id===expenseId);
+      if(contracts.length!==1) {
+        lines.forEach(r=>{r.rentReview='Conferir as parcelas vinculadas à mesma despesa.';});
+        continue;
+      }
+      const [rent]=contracts, expense=expenses.get(expenseId);
+      if(lines.length) {
+        lines.forEach(r=>{r.rentId=rent.id;});
+        if(rent.cents!==total(lines))lines.forEach(r=>{r.rentReview='Conferir a diferença entre a parcela e a despesa.';});
+      }
+      if(!Number.isSafeInteger(rent.cents)||rent.cents<=0||expense.areaId)continue;
+      if((expense.farm && expense.farm!==rent.farm) || (expense.alloc||[]).some(a=>a.farm && a.farm!==rent.farm))continue;
+      if(lines.some(r=>r.cents===null || (r.areaId&&r.areaId!==rent.areaId)))continue;
+      let remaining=rent.cents-total(lines.filter(r=>r.areaId===rent.areaId));
+      const unassigned=lines.filter(r=>!r.areaId && r.cents>0);
+      if(remaining<=0 || remaining>total(unassigned))continue;
+      for(const line of unassigned) {
+        if(!remaining)break;
+        const amount=Math.min(remaining,line.cents);
+        if(amount===line.cents) {line.areaId=rent.areaId;line.rentId=rent.id;}
+        else {line.cents-=amount;add({...line,cents:amount,rentId:rent.id},rent.areaId);}
+        remaining-=amount;
+      }
+    }
     return entries;
   }
   const total = rows => rows.reduce((sum, row) => sum + (row.cents ?? 0), 0);
@@ -1023,7 +1150,10 @@ function rentAgenda(){
       const title=row.source==='stock'?'Consumo · '+(item?.name||'Material'):row.title;
       const qty=row.source==='stock'&&Number.isSafeInteger(row.qtyMilli)?fmt(row.qtyMilli/1000)+' '+(item?.unit||''):'';
       const by=employees.find(e=>e.id===row.employeeId)?.name||'';
-      return '<li><div><strong>'+esc(title)+'</strong><small>'+esc([row.day?dia(row.day):'',qty,by].filter(Boolean).join(' · '))+'</small></div><span>'+money(row.cents)+'</span></li>';
+      const sources=(row.source==='rent'?btn('Ver parcela','source','rent/'+row.id):'')+
+        (row.source==='expense'?btn('Ver despesa','source','expenses/'+row.id):'')+
+        (row.rentId?btn('Ver parcela vinculada','source','rent/'+row.rentId):'');
+      return '<li><div><strong>'+esc(title)+'</strong><small>'+esc([row.day?dia(row.day):'',qty,by,row.rentReview].filter(Boolean).join(' · '))+'</small>'+sources+'</div><span>'+money(row.cents)+'</span></li>';
     }).join('')+'</ul>';
   }
   function detail(id) {
@@ -1125,6 +1255,11 @@ function rentAgenda(){
     if(!control) return;
     const id=control.dataset.mapArg;
     switch(control.dataset.mapAct) {
+      case 'source':
+        if(!canManage())break;
+        dialog.close();
+        try {await events.origin(id);} catch(error){note(error.message);}
+        break;
       case 'photo':
         dialog.close();
         try {
@@ -1313,14 +1448,28 @@ function rentAgenda(){
   }
   function controls(capture={}) {
     const f=capture.fields||{}, text=keyOf(capture.text||'');
-    const diesel=/\bdiesel\b/.test(text) && ['l','lt','litros','litro'].includes(keyOf(f.unit));
-    const possible=items().find(item=> diesel ? item.tank : keyOf(item.name).length>3 && text.includes(keyOf(item.name)));
+    const lines=text.split(/\r?\n/).map(line=>line.trim());
+    const areaKey=v=>keyOf(v).replace(/^(?:area|talhao)\s+/,'').trim();
+    const locations=lines.map(line=>line.match(/^(?:area(?: de (?:uso|destino|aplicacao))?|talhao)\s*(?:[:=-]\s*|\s+)(.+)$/)?.[1]).filter(Boolean);
+    const areaHits=areaList().filter(a=>(!f.farm||f.farm===a.farm)&&locations.length&&locations.every(v=>areaKey(v)===areaKey(a.name)));
+    const area=areaHits.length===1?areaHits[0]:null;
+    const matches=items().filter(i=>i.tank?/\bdiesel\b/.test(text):text.includes(keyOf(i.name)));
+    const possible=matches.length===1?matches[0]:null;
+    let amount='';
+    if(possible) {
+      const unitPatterns={L:'l|lt|litros?',kg:'kg|quilos?',un:'un|unidades?',sc:'sc|sacas?',m:'m|metros?',t:'t|toneladas?'};
+      const quantityPattern=new RegExp('(?:^|[^\\d,.])([0-9]+(?:,[0-9]{1,3})?)\\s*(?:'+unitPatterns[possible.unit]+')\\b','gi');
+      const materialLines=lines.filter(line=>possible.tank?/\bdiesel\b/.test(line):line.includes(keyOf(possible.name)));
+      const readings=materialLines.flatMap(line=>[...line.matchAll(quantityPattern)].map(m=>m[1]));
+      if(readings.length===1)amount=readings[0];
+      if(!amount&&keyOf(f.unit)===keyOf(possible.unit))amount=f.qty||'';
+    }
     return '<fieldset class="full stock-fields"><legend>Estoque e área de uso</legend><div class="grid">'+
       field('stockKind','Movimento confirmado','select','',[['','Somente registrar o documento'],['entrada','Recebi o material no estoque'],['saida','Usei o material em uma área']],false)+
       field('stockItem','Material ou tanque','select',possible?.id||'',[...blank,...itemOptions()],false)+
-      field('stockQty','Quantidade física','decimal',possible?f.qty||'':'',[],false)+
+      field('stockQty','Quantidade física','decimal',amount,[],false)+
       field('stockCost','Custo total do material recebido (R$)','decimal','',[],false)+
-      field('stockArea','Área de uso ou destino da despesa','select','',[['','Sem área indicada'],...areaOptions()],false)+
+      field('stockArea','Área de uso ou destino da despesa','select',area?.id||'',[['','Sem área indicada'],...areaOptions()],false)+
       '</div><p class="hint">Selecione uma entrada ao receber o material. Na baixa, o sistema calcula o custo pela média do estoque.</p></fieldset>';
   }
   const itemOptions=()=>items().map(i=>[i.id,i.name+' ('+i.unit+')']);

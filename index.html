@@ -374,11 +374,21 @@ function review(table,r,items,capture=null){
  if(actor){r.actorId=actor.id;r.actorName=actor.name;}
  if(table==='expenses'){
    readStockDestination(table,r,$('#work'));items=info(table,r);
-   const area=r.areaId&&window.FarmMap?.areas().find(a=>a.id===r.areaId);
-   if(area)items.push(['Área de custo',area.name]);
  }
+ items=[...items,...documentDestination(r)];
  modal('Conferir lançamento',facts(items)+photoView(r)+`<p class="hint">Dados fictícios do esboço.</p><div class="actions">${button('Confirmar no esboço','confirm','','primary')}${button('Voltar','close')}</div><p id="modalerror" class="warn" role="alert"></p>`);
- events.confirm=()=>{mutate(s=>{if(s.offline){if(!s.queue.some(x=>x.r.id===r.id))s.queue.push({table,r,state:'Aguardando conferência local'});}else insert(s,table,r);});close();render();note(state.offline?'Guardado na fila de demonstração.':'Registro salvo na demonstração.');};
+ events.confirm=async()=>{
+   let status='Registro salvo na demonstração.';
+   const commit=()=>mutate(s=>{
+     if(actor&&window.FarmDemoSession?.current()?.id!==actor.id)throw Error('O perfil mudou. Abra o lançamento novamente.');
+     const match=['expenses','tickets'].includes(table)&&duplicatePhoto(s,table,r,r.photo&&r.photo!=='exemplo'?r.photo:'');
+     if(match){holdDuplicate(s,table,r,match);status='Possível duplicidade. O administrador vai conferir antes do lançamento.';}
+     else if(s.offline){if(!s.queue.some(x=>x.r.id===r.id))s.queue.push({table,r,state:'Aguardando conferência local'});status='Guardado na fila de demonstração.';}
+     else insert(s,table,r);
+   });
+   if(navigator.locks)await navigator.locks.request('farm-control-gravacao',commit);else commit();
+   close();render();note(status);
+ };
 }
 function photoView(r){
  const image=r.photoId?originalPhotoView(r.photoId):r.photo?`<img class="photo" alt="Imagem fictícia do documento" src="${r.photo==='exemplo'?EXAMPLE:esc(r.photo)}">`:'';
@@ -459,7 +469,7 @@ function processQueue(s){
  for(const item of pending){
    try{
      const next=clone(s);
-     const match=item.r.photoId&&duplicatePhoto(next,item.table,item.r);
+     const match=photoTables.includes(item.table)&&duplicatePhoto(next,item.table,item.r,item.r.photo&&item.r.photo!=='exemplo'?item.r.photo:'');
      if(match)holdDuplicate(next,item.table,item.r,match);
      else insert(next,item.table,item.r);
      Object.assign(s,next);
@@ -1436,7 +1446,13 @@ function rentAgenda(){
   };
   document.addEventListener('change',e=>{if(e.target.name==='employeeFilter'){employeeFilter=e.target.value;render();}});
   const previousDiesel=screens.diesel;screens.diesel=()=>previousDiesel().replace('A compra de diesel entra no custo pela nota.','A baixa leva o custo médio do diesel à área de uso.')+'<div class="actions">'+button('Estoque por funcionário','nav','estoque')+'</div>';
-  const previousManager=screens.painel;screens.painel=()=>previousManager()+panel('Custos individuais por área',button('Ver custos das áreas e total geral','openMap','','primary'));
+  const previousManager=screens.painel;
+  screens.painel=()=>{
+    const original=previousManager().replace('Custo registrado','Despesas documentadas').replace('Custo/ha de custeio','Despesas por hectare');
+    if(!manage())return original;
+    const entries=window.FarmMap.costs(),total=sum(entries,r=>r.cents||0),assigned=sum(entries.filter(r=>r.areaId),r=>r.cents||0);
+    return original+panel('Custos das áreas · todas as safras',metrics([['Total apurado',brl(total)],['Com área definida',brl(assigned)],['A identificar',brl(total-assigned)]])+button('Ver composição por área','openMap','','primary'));
+  };
   shortcuts.push(['estoque','stockMove','Baixa de material']);
   window.FarmStock={items,controls,read,apply,balance};
 })();
@@ -1509,7 +1525,7 @@ function photoSections(screen){
  }
  if(screen==='historico'&&photoSession()?.role==='admin'){
    const reviews=state.photoDuplicates||[];
-   if(reviews.length)html+=panel('Conferência de duplicidades por foto',rows(reviews.slice().reverse().map(x=>[docName(x.r),x.reason,x.status==='pendente'?'A decidir':x.status,'photoDuplicate',x.id])));
+   if(reviews.length)html+=panel('Conferência de duplicidades de documentos',rows(reviews.slice().reverse().map(x=>[docName(x.r),x.reason,x.status==='pendente'?'A decidir':x.status,'photoDuplicate',x.id])));
  }
  return html;
 }
@@ -1541,20 +1557,30 @@ function prefillPhotoForm(table,capture){
    setPhotoValue('doc',fields.doc);setPhotoValue('due',fields.due);setPhotoValue('key',fields.key);
    unselectablePrompt(values.namedItem('category'),'Escolha o tipo de custo');
  }else{
+   choices.closest('.field').insertAdjacentHTML('afterend',field('originFarm','Propriedade de origem principal','select',fields.farm,[['','Escolher pelo talhão'],...farms()],false));
+   const originFarm=values.namedItem('originFarm');
    setPhotoValue('issuer',fields.supplier);setPhotoValue('number',fields.doc);setPhotoValue('qty',fields.qty);
    unselectablePrompt(values.namedItem('unit'),'Escolha a unidade do papel');setPhotoValue('unit',fields.unit);
    const redraw=()=>{
-     const season=choices.value, areas=season?optionsPlants('',season):[];
+     const season=choices.value;
      const suggested=plant(fields.plant);
      for(const name of ['plant','plant2']){
        const select=values.namedItem(name);
+       const areas=season?optionsPlants(name==='plant'?originFarm.value:'',season):[];
        select.replaceChildren(new Option('Escolha o talhão',''),...areas.map(([id,label])=>new Option(label,id)));
-       if(name==='plant'&&suggested?.season===season&&(!fields.farm||fields.farm===suggested.farm))select.value=suggested.id;
+       if(name==='plant'&&suggested?.season===season&&(!originFarm.value||originFarm.value===suggested.farm))select.value=suggested.id;
      }
    };
-   choices.onchange=redraw;redraw();
+   originFarm.onchange=choices.onchange=redraw;redraw();
  }
- if(window.FarmStock)el.querySelector('.grid').insertAdjacentHTML('beforeend',window.FarmStock.controls(capture));
+ if(window.FarmStock){
+   el.querySelector('.grid').insertAdjacentHTML('beforeend',window.FarmStock.controls(capture));
+   const plot=plant(fields.plant);
+   if(table==='expenses'&&plot&&plot.season===fields.season&&plot.farm===fields.farm){
+     const matches=window.FarmMap?.areas().filter(a=>a.farm===fields.farm&&(a.plantIds||[a.plant]).includes(plot.id))||[];
+     if(matches.length===1)setPhotoValue('stockArea',matches[0].id);
+   }
+ }
 }
 events.capturePhoto=async()=>{
  window.FarmDemoSession?.requireActor?.();
@@ -1592,7 +1618,7 @@ function openPhotoForm(capture){
  $('#fc-farm').onchange=$('#fc-season').onchange=()=>redraw();
  redraw(f.plant);
 }
-function duplicatePhoto(s,table,r){
+function duplicatePhoto(s,table,r,image=''){
  const previous=[...photoDocuments(s),...s.queue];
  const norm=v=>String(v||'').trim().toLocaleUpperCase('pt-BR');
  const supplier=v=>norm(v.supplier||v.issuer),doc=v=>norm(v.doc||v.number);
@@ -1601,7 +1627,7 @@ function duplicatePhoto(s,table,r){
  for(const other of previous){
    const old=other.r;
    if(old.id===r.id||old.id===r.replacesInboxId)continue;
-   if(old.photoId===r.photoId)return {...other,reason:'Mesmo arquivo de imagem',hard:true};
+   if((r.photoId&&old.photoId===r.photoId)||(image&&old.photo===image))return {...other,reason:'Mesmo arquivo de imagem',hard:true};
    if(r.key&&r.key===old.key)return {...other,reason:'Mesma chave de acesso',hard:true};
    if(other.table!==table || !supplier(r) || supplier(r)!==supplier(old))continue;
    if(table==='documents'&&kind(r)!==kind(old))continue;
@@ -1615,7 +1641,7 @@ function duplicatePhoto(s,table,r){
 }
 function holdDuplicate(s,table,r,existing){
  const list=s.photoDuplicates??=[];
- if(list.some(p=>p.status==='pendente'&&p.r.photoId===r.photoId&&p.r.photoKind===r.photoKind&&p.matchId===existing.r.id))return;
+ if(list.some(p=>p.status==='pendente'&&p.matchId===existing.r.id&&(p.r.id===r.id||r.photoId&&p.r.photoId===r.photoId&&p.r.photoKind===r.photoKind)))return;
  list.push({id:uid(),table,r,matchTable:existing.table,matchId:existing.r.id,reason:existing.reason,hard:existing.hard,status:'pendente',at:new Date().toISOString()});
 }
 function removeReclassified(s,r){
@@ -1669,7 +1695,7 @@ function reviewCapturedPhoto(table,r,items,capture){
      let status='Documento arquivado.';
      const commit=()=>mutate(s=>{
        if(photoSession()?.id!==actor?.id)throw Error('O perfil mudou. Abra a foto novamente.');
-       const existing=duplicatePhoto(s,table,r);
+       const existing=duplicatePhoto(s,table,r,capture.image);
        if(existing){
          holdDuplicate(s,table,r,existing);
          status='Possível duplicidade. O administrador vai conferir antes do lançamento.';
@@ -1729,7 +1755,7 @@ events.photoDuplicate=id=>{
        const previous=[...photoDocuments(s),...s.queue].find(x=>x.r.id===item.matchId)?.r;
        if(!previous)throw Error('O documento anterior está indisponível.');
        const links=previous.linkedPhotos??=[];
-       if(previous.photoId!==item.r.photoId&&!links.includes(item.r.photoId))links.push(item.r.photoId);
+       if(item.r.photoId&&previous.photoId!==item.r.photoId&&!links.includes(item.r.photoId))links.push(item.r.photoId);
        if(item.r.replacesInboxId)item.inbox=s.documents?.find(x=>x.id===item.r.replacesInboxId);
        removeReclassified(s,item.r);item.status='Vinculado ao original';
      }

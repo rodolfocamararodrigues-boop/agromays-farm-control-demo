@@ -398,7 +398,7 @@ function photoView(r){
 async function photoData(file){if(!file?.size)return '';if(!['image/png','image/jpeg'].includes(file.type)||file.size>1024*1024)throw Error('Use um JPEG ou PNG fictício de até 1 MB.');return new Promise((ok,fail)=>{const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=()=>fail(Error('Falha ao ler a foto.'));r.readAsDataURL(file);});}
 function info(table,r){
  if(table==='documents')return photoDocumentFacts(r);
- if(table==='expenses')return [['Fornecedor',r.supplier],['Documento',r.doc||'Sem número'],['Safra',r.season],['Data',dia(r.day)],['Tipo de custo',r.category],['Valor integral',brl(r.cents)],['Destinos',r.alloc.map(a=>`${farm(a.farm)} · ${brl(a.cents)}`).join(' / ')||'A classificar'],['Critério',r.reason],['Máquina',r.machine],['Vencimento',dia(r.due)],['Situação',r.status],['Chave NF-e',r.key],['Etapas registradas',r.steps?.map(s=>s.stage+' · '+dia(s.day)).join(' / ')]];
+ if(table==='expenses')return [['Fornecedor',r.supplier],['Documento',r.doc||'Sem número'],['Safra',r.season],['Data',dia(r.day)],['Tipo de custo',r.category],['Valor integral',brl(r.cents)],['Veículo / descrição',r.detail],['Pago por',r.payer],['Propriedade da nota',r.invoiceFarm&&farm(r.invoiceFarm)],...(r.alloc.length?r.alloc.map(a=>['Destino · '+farm(a.farm),brl(a.cents)]):[['Destino','A classificar']]),['Critério',r.reason],['Máquina',r.machine],['Vencimento',dia(r.due)],['Situação',r.status],['Chave NF-e',r.key],['Etapas registradas',r.steps?.map(s=>s.stage+' · '+dia(s.day)).join(' / ')]];
  if(table==='tickets')return [['Emissor',r.issuer],['Número',r.number],['Data',dia(r.day)],['Safra',r.season],['Talhões e quantidades',r.parts.map(p=>`${farm(plant(p.plant).farm)} · ${plant(p.plant).name} · ${fmt(p.qty)} ${r.unit}`).join(' / ')],['Cultura e variedade',r.parts.map(p=>[plant(p.plant).crop,plant(p.plant).variety].filter(Boolean).join(' · ')).join(' / ')],['Volume líquido',fmt(sum(r.parts,p=>p.qty))+' '+r.unit]];
  if(table==='diesel')return [['Movimento',r.type],['Tanque',r.tank],['Data',dia(r.day)],['Litros',fmt(r.liters)+' L'],['Responsável',r.person],['Máquina',r.machine],['Área de uso',r.farm?farm(r.farm):''],['Motivo',r.reason]];
  if(table==='apps')return [['Propriedade',farm(r.farm)],['Safra',r.season],['Data',dia(r.day)],['Área aplicada',fmt(r.area)+' ha'],['Talhão',r.plant?plant(r.plant)?.name:''],['Operador',r.person],['Máquina',r.machine],['Produto',r.product],['Quantidade',r.qty?fmt(r.qty)+' '+r.unit:'']];
@@ -418,18 +418,42 @@ events.feedback=()=>{form('Opinar sobre '+titles[active],field('kind','O que des
 events.copy=async()=>{const area=$('#reply');area.select();if(navigator.clipboard?.writeText)try{await navigator.clipboard.writeText(area.value);note('Recado copiado.');return;}catch{}if(document.execCommand('copy'))note('Recado copiado.');else note('Texto selecionado. Use a opção Copiar do navegador.');};
 screens.campo=()=>fieldBook();
 function expRows(list){return ledger(list);}
-screens.despesas=()=>{const expenses=state.expenses.filter(canSeePhoto);return heading('Despesas e notas','Cada nota tem um valor total e pode atender mais de uma propriedade.',button('Nova despesa','expense','','primary'))+metrics([['Custo registrado',brl(sum(expenses,x=>x.cents))],['A classificar',brl(sum(expenses,x=>x.cents-sum(x.alloc,a=>a.cents)))]])+panel('Documentos de origem',expRows(expenses));};
+function farmExpenseSummary(expenses){
+ const totals=new Map();
+ for(const expense of expenses)for(const {farm:id,cents} of expense.alloc){
+   if(id)totals.set(id,(totals.get(id)||0)+cents);
+ }
+ return totals.size?panel('Despesas por propriedade',facts([...totals].map(([id,value])=>[farm(id),brl(value)]))):'';
+}
+screens.despesas=()=>{const expenses=state.expenses.filter(canSeePhoto);return heading('Despesas e notas','Cada nota tem um valor total e pode atender mais de uma propriedade.',button('Nova despesa','expense','','primary'))+metrics([['Custo registrado',brl(sum(expenses,x=>x.cents))],['A classificar',brl(sum(expenses,x=>x.cents-sum(x.alloc,a=>a.cents)))]])+farmExpenseSummary(expenses)+panel('Documentos de origem',expRows(expenses));};
 events.expense=(machine='',capture=null)=>{form(machine?'Manutenção da máquina':'Nova despesa',
- field('farm','Destino','select','ipe',[...farms(),['','A classificar'],['split','Dividir entre duas propriedades']])+
+ field('farm','Destino','select','ipe',[...farms(),['','A classificar'],['split','Dividir entre duas propriedades'],['equal','Todas · partes iguais'],['manual','Todas · informar valores']])+
  field('season','Safra','select',state.seasons[0],state.seasons)+field('day','Data da nota','date',dateDemo)+field('supplier','Fornecedor')+
- field('category','Tipo de custo','select',machine?'Manutenção':'Insumos',['Insumos','Manutenção','Peças','Serviços','Diesel','Outros'])+field('value','Valor total (R$)','decimal')+
+ field('category','Tipo de custo','select',machine?'Manutenção':'Insumos',['Insumos','Manutenção','Peças','Serviços','Diesel','Despesa de veículo','Combustível de veículo','Outros'])+field('value','Valor total (R$)','decimal')+
+ field('detail','Veículo ou descrição (opcional)','text',capture?.fields?.description||'',[],false)+
+ field('payer','Quem pagou (opcional)','text','',[],false)+
+ field('invoiceFarm','Propriedade da nota','select','',[['','Não informada'],...farms()],false)+
+ '<div class="full grid" id="shares"></div>'+
  `<div id="split" class="full grid" hidden>${field('farm1','Primeira propriedade','select','ipe',farms())}${field('v1','Valor do primeiro destino (R$)','decimal','',[],false)}${field('farm2','Segunda propriedade','select','cedro',farms())}${field('reason','Critério da divisão','text','',[],false)}</div>`+
  `<details class="full"><summary>Documento, máquina e pagamento</summary><div class="grid">${field('doc','Número da nota','text','',[],false)}${field('key','Chave da NF-e','text','',[],false)}${field('machine','Máquina vinculada','select',machine,[['','Sem máquina'],...state.machines],false)}${field('due','Vencimento','date','',[],false)}${field('status','Situação','select','Em aberto',['Em aberto','Paga'])}${field('photo','Foto fictícia (opcional)','file','',[],false)}</div></details>`,
- 'Conferir nota',async d=>{const total=cents(d.value);let alloc=d.farm?[{farm:d.farm,cents:total}]:[];if(d.farm==='split'){const a=cents(d.v1);if(a>=total||d.farm1===d.farm2||!d.reason.trim())throw Error('Informe dois destinos diferentes, os valores e o critério do rateio.');alloc=[{farm:d.farm1,cents:a},{farm:d.farm2,cents:total-a}];}if(d.key&&!/^\d{44}$/.test(d.key))throw Error('Confira os 44 dígitos da chave da NF-e.');
- const r={id:uid(),day:d.day,season:d.season,supplier:d.supplier,category:d.category,doc:d.doc,key:d.key,cents:total,alloc,reason:d.farm==='split'?d.reason:'',machine:d.machine,due:d.due,status:d.status,steps:[{stage:'Nota',day:d.day}],photo:capture?'':await photoData(d.photo)};review('expenses',r,info('expenses',r),capture);});
- $('#fc-farm').onchange=e=>$('#split').hidden=e.target.value!=='split';
+ 'Conferir nota',async d=>{const total=cents(d.value);let alloc=d.farm?[{farm:d.farm,cents:total}]:[];if(d.farm==='split'){const a=cents(d.v1);if(a>=total||d.farm1===d.farm2||!d.reason.trim())throw Error('Informe dois destinos diferentes, os valores e o critério do rateio.');alloc=[{farm:d.farm1,cents:a},{farm:d.farm2,cents:total-a}];}if(['equal','manual'].includes(d.farm)){
+   const n=state.farms.length;
+   alloc=state.farms.map((f,i)=>({farm:f.id,cents:d.farm==='manual'?cents(d['amount'+i]):Math.floor(total/n)+Number(i<total%n)}));
+   if(alloc.some(a=>!a.cents)||sum(alloc,a=>a.cents)!==total)throw Error('Confira os valores por propriedade. A soma precisa fechar com o total.');
+ }
+ if(d.key&&!/^\d{44}$/.test(d.key))throw Error('Confira os 44 dígitos da chave da NF-e.');
+ const r={id:uid(),day:d.day,season:d.season,supplier:d.supplier,category:d.category,doc:d.doc,key:d.key,cents:total,alloc,detail:d.detail,payer:d.payer,invoiceFarm:d.invoiceFarm,reason:d.farm==='split'?d.reason:d.farm==='equal'?'Partes iguais':d.farm==='manual'?'Valores informados':'',machine:d.machine,due:d.due,status:d.status,steps:[{stage:capture?.kind==='recibo'?'Pagamento':'Nota',day:d.day}],photo:capture?'':await photoData(d.photo)};review('expenses',r,info('expenses',r),capture);});
+ const drawShares=()=>{
+   const dest=$('#fc-farm').value;
+   $('#split').hidden=dest!=='split';
+   $('#shares').hidden=dest!=='manual';
+   $('#shares').innerHTML=dest==='manual'?state.farms.map((f,i)=>field('amount'+i,f.name+' (R$)','decimal')).join(''):'';
+ };
+ $('#fc-farm').onchange=drawShares;
  if(capture)prefillPhotoForm('expenses',capture);
  else if(window.FarmStock)$('#work .grid').insertAdjacentHTML('beforeend',window.FarmStock.controls());
+ if(capture?.kind==='recibo')$('#fc-status').value='Paga';
+ drawShares();
 };
 events.stage=id=>{form('Registrar etapa',field('stage','Etapa','select','Recebimento',['Pedido','Nota','Recebimento','Aplicação','Pagamento'])+field('day','Data','date',dateDemo),'Registrar',d=>{const r=state.expenses.find(e=>e.id===id);edit('expenses',id,{steps:[...(r.steps||[]),d],status:d.stage==='Pagamento'?'Paga':r.status},'Registro de '+d.stage);close();render();});};
 screens.romaneios=()=>heading('Romaneios','Uma carga por documento. A quantidade fica na unidade declarada.',button('Nova carga','ticket','','primary'))+panel('Cargas registradas',rows(state.tickets.filter(canSeePhoto).map(r=>[r.issuer+' · '+r.number,r.season+' · '+r.parts.map(p=>plant(p.plant).name).join(' / '),fmt(sum(r.parts,p=>p.qty))+' '+r.unit,'origin','tickets/'+r.id])));
@@ -807,6 +831,11 @@ function rentAgenda(){
       const digits=v.replace(/\s/g,'');
       return /^\d{44}$/.test(digits) ? digits : '';
     });
+    if(kind==='recibo' && lines.some(line=>/^comprovante (?:de )?pagamento pix\b/.test(normalize(line)))){
+      fields.supplier=unique([fields.supplier,...values(lines,'nome do destinatario|destinatario')]);
+      fields.day=unique([fields.day,...values(lines,'realizado em').map(v=>date(v.split(/\s+/)[0]))]);
+      fields.doc=unique([fields.doc,...values(lines,'nf').map(documentId)]);
+    }
     const farmNames=values(lines,labels.farm);
     fields.farm=catalogId(catalog.farms||[],farmNames,/^fazenda\s+/);
     const seasonText=unique(values(lines,labels.season).map(seasonKey));
@@ -1748,7 +1777,8 @@ function openPhotoForm(capture){
  nav(capture.kind==='outro'?'historico':'despesas');
  const f=capture.fields;
  const choices=[['','Sem vínculo'],...state.expenses.filter(canSeePhoto).map(r=>[r.id,r.supplier+' · '+docName(r)])];
- const refs=field('expenseId','Vincular a uma despesa (opcional)','select','',choices,false)+
+ events.receiptExpense=()=>events.expense('',capture);
+ const refs=(capture.kind==='recibo'?'<div class="full"><p>Se a despesa já existe, vincule abaixo para evitar somar duas vezes.</p>'+button('Criar despesa paga com este recibo','receiptExpense')+'</div>':'')+field('expenseId','Vincular a uma despesa (opcional)','select','',choices,false)+
    field('farm','Propriedade','select',f.farm,[['','A classificar'],...farms()],false)+
    field('season','Safra','select',f.season,[['','A classificar'],...state.seasons],false)+
    field('plant','Talhão','select','',[],false);

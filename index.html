@@ -229,6 +229,7 @@ dialog header { background: white; }
 #area-map-dialog button:focus-visible, #area-map-dialog summary:focus-visible { outline: 3px solid #36724a; outline-offset: 3px; }
 #area-map-dialog .am-canvas { height: clamp(250px,40vh,430px); width: 100%; position: relative; border: 1px solid #b8c2b6; background: #e3e9df; border-radius: 9px; z-index: 0; }
 #area-map-dialog .am-canvas .leaflet-control-zoom a { color: #223c32; }
+#area-map-dialog [data-measures]:not(:empty) { white-space: pre-line; color:#173e31; background:#edf4e6; border-left:4px solid #d59e43; padding:10px 14px; font-weight:600; line-height:1.5; font-variant-numeric:tabular-nums; }
 #area-map-dialog .am-basemap, #area-map-dialog [data-map-status] { margin: 0; }
 #area-map-dialog .am-basemap:empty, #area-map-dialog [data-map-status]:empty { display: none; }
 #area-map-dialog .am-basemap { font-size: .9rem; color: #4a5448; }
@@ -963,7 +964,7 @@ function rentAgenda(){
   const canManage = () => !window.FarmDemoSession || ['admin','gestor'].includes(window.FarmDemoSession.current()?.role);
   const sameName = (a, b) => String(a).localeCompare(String(b), 'pt-BR', { sensitivity: 'base' }) === 0;
   const farmName = id => state.farms.find(f => f.id === id)?.name || 'Propriedade a conferir';
-  const typeNames = { none: 'Sem localização', point: 'Marcador', polygon: 'Limite da área' };
+  const typeNames = { none: 'Sem localização', point: 'Marcador', polygon: 'Limite da área', line:'Medir distância' };
   let dialog, map, drawing, draft, currentArea, gpsRequest = 0;
 
   function areas(data = state) {
@@ -1110,6 +1111,7 @@ function rentAgenda(){
       dialog.addEventListener('click', click);
       dialog.addEventListener('submit', submit);
       dialog.addEventListener('change', change);
+      dialog.addEventListener('input',e=>{if(e.target.name==='points') change(e);});
       dialog.addEventListener('close', () => { if (!dialog.open) { disposeMap(); draft=null; } });
     }
     if (!dialog.open) dialog.showModal();
@@ -1124,6 +1126,38 @@ function rentAgenda(){
   }
   const mapBox = '<label>Fundo do mapa <select data-map-layer><option value="sat">Satélite</option><option value="road">Estradas</option></select></label><div class="am-canvas" aria-label="Mapa das áreas" data-map-canvas></div><p class="am-basemap" role="status" data-map-basemap></p>';
   const textNode = text => { const node=document.createElement('span'); node.textContent=text; return node; };
+  // Plano local WGS84 na latitude média, para estimar medidas de talhões.
+  function measure(points,geometry) {
+    const out=find('[data-measures]');
+    out.textContent='';
+    if(!['polygon','line'].includes(geometry)) return;
+    const polygon=geometry==='polygon';
+    if(points.length<2) {
+      out.textContent=polygon?'Marque pelo menos três pontos na ordem das divisas.':'Marque dois ou mais pontos. A medição é temporária.';
+      return;
+    }
+    if(polygon && points.length>=3) {
+      try { points=readPoints(pointText(points),geometry); }
+      catch(error) { out.textContent=error.message;return; }
+    }
+    const rad=Math.PI/180, lat=points.reduce((s,p)=>s+p[0],0)/points.length*rad;
+    const e2=0.00669437999014, w=1-e2*Math.sin(lat)**2;
+    const east=6378137*rad*Math.cos(lat)/Math.sqrt(w), north=6378137*rad*(1-e2)/w**1.5;
+    const xy=points.map(([a,b])=>[(b-points[0][1])*east,(a-points[0][0])*north]);
+    const closed=polygon && points.length>=3;
+    let total=0, twiceArea=0, last=0;
+    for(let i=1;i<xy.length+(closed?1:0);i++){
+      const [x,y]=xy[i-1], [u,v]=xy[i%xy.length];
+      const length=Math.hypot(u-x,v-y);
+      if(i<xy.length) last=length;
+      total+=length;
+      twiceArea+=x*v-u*y;
+    }
+    const number=(n,d=2)=>n.toLocaleString('pt-BR',{maximumFractionDigits:d});
+    const m2=Math.abs(twiceArea)/2;
+    out.textContent='Medidas aproximadas\n'+(closed?'Área: '+number(m2/10000,4)+' ha ('+number(m2)+' m²)\nPerímetro: ':'Distância: ')+number(total)+' m'+
+      (points.length>2?'\nÚltimo trecho: '+number(last)+' m':'')+(polygon&&!closed?'\nMarque mais um ponto para calcular a área.':'');
+  }
   function shape(points, geometry) {
     const style = { color:'#ffb800', weight:3, fillColor:'#d59e43', fillOpacity:.15 };
     if (geometry==='polygon' && points.length>2) return L.polygon(points,style);
@@ -1132,6 +1166,17 @@ function rentAgenda(){
   }
   function showMap(list, editing=false) {
     const box=find('[data-map-canvas]'), message=find('[data-map-basemap]');
+    const output=document.createElement('div');
+    output.dataset.measures='';
+    output.setAttribute('aria-live','polite');
+    box.after(output);
+    if(list.length===1)measure(list[0].points,list[0].geometry);
+    if(editing){
+      find('button[type="submit"]').disabled=draft.geometry==='line';
+      find('[data-map-geofields] p').textContent=draft.geometry==='line'?
+        'Medição temporária. Toque nos pontos do trajeto. Para salvar uma divisa, escolha Limite da área.':
+        'Toque no mapa ou informe as coordenadas. Para um limite, siga a ordem do contorno.';
+    }
     if (!window.L) { message.textContent='Mapa indisponível. O cadastro e as coordenadas continuam acessíveis.'; return; }
     map=L.map(box,{scrollWheelZoom:false}).setView([-14,-54],4);
     const tiles=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,
@@ -1242,9 +1287,12 @@ function rentAgenda(){
     if(draft.geometry!=='none') showMap([draft],true);
   }
   function redraw() {
-    if(!draft || !map) return;
-    if(drawing) { map.removeLayer(drawing); drawing=null; }
+    if(!draft || draft.geometry==='none') return;
+    if(drawing && map) { map.removeLayer(drawing); drawing=null; }
+    find('[data-measures]').textContent='';
     const points=readPoints(find('[name="points"]').value,draft.geometry,false);
+    measure(points,draft.geometry);
+    if(!map)return;
     const layer=shape(points,draft.geometry);
     if(layer) drawing=layer.addTo(map);
   }
@@ -1282,14 +1330,19 @@ function rentAgenda(){
     }
     if(el.name==='geometry') {
       draft.geometry=el.value;
+      find('button[type="submit"]').disabled=el.value==='line';
+      find('[data-measures]')?.remove();
       const group=find('[data-map-geofields]');
       group.hidden=el.value==='none';
+      const view=map && [map.getCenter(),map.getZoom()];
       disposeMap();
       if(!group.hidden) {
         let points=[];
         try { points=readPoints(find('[name="points"]').value,draft.geometry,false); }
         catch(error) { status(error.message); }
         showMap([{...draft,points}],true);
+        if(view && map)map.setView(...view);
+        find('[data-map-canvas]').scrollIntoView({block:'center'});
       }
     }
     if(el.name==='points') { try { redraw(); status(''); } catch(error) {status(error.message);} }
@@ -1334,6 +1387,7 @@ function rentAgenda(){
       const name=value('name'), farmId=value('farm'), plantId=value('plant'), geometry=value('geometry');
       if(!name) throw Error('Informe o nome da área.');
       if(!Object.hasOwn(typeNames,geometry)) throw Error('Confira o tipo de localização.');
+      if(geometry==='line')throw Error('Para salvar uma divisa, escolha Limite da área.');
       const id=draft.id||uid();
       const points=readPoints(value('points').replaceAll('−','-'),geometry);
       mutate(next=>{

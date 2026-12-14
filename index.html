@@ -229,6 +229,8 @@ dialog header { background: white; }
 #area-map-dialog button:focus-visible, #area-map-dialog summary:focus-visible { outline: 3px solid #36724a; outline-offset: 3px; }
 #area-map-dialog .am-canvas { height: clamp(250px,40vh,430px); width: 100%; position: relative; border: 1px solid #b8c2b6; background: #e3e9df; border-radius: 9px; z-index: 0; }
 #area-map-dialog .am-canvas .leaflet-control-zoom a { color: #223c32; }
+#area-map-dialog .am-name { max-width: 155px; overflow: hidden; text-overflow: ellipsis; font-weight: 700; color:#173e31; cursor:pointer; }
+#area-map-dialog .am-meta dd { white-space: pre-line; overflow-wrap:anywhere; }
 #area-map-dialog [data-measures]:not(:empty) { white-space: pre-line; color:#173e31; background:#edf4e6; border-left:4px solid #d59e43; padding:10px 14px; font-weight:600; line-height:1.5; font-variant-numeric:tabular-nums; }
 #area-map-dialog .am-basemap, #area-map-dialog [data-map-status] { margin: 0; }
 #area-map-dialog .am-basemap:empty, #area-map-dialog [data-map-status]:empty { display: none; }
@@ -1206,7 +1208,7 @@ function rentAgenda(){
       if (!layer) continue;
       layer.addTo(map);
       if (editing) drawing=layer;
-      else layer.bindTooltip(textNode(area.name)).on('click',()=>detail(area.id));
+      else layer.bindTooltip(textNode(area.name),{permanent:true,direction:'top',className:'am-name',interactive:true}).on('click',()=>detail(area.id));
       bounds.push(...area.points);
     }
     if (bounds.length) map.fitBounds(L.latLngBounds(bounds),{maxZoom:16,padding:[24,24]});
@@ -1252,7 +1254,7 @@ function rentAgenda(){
     currentArea=id;
     const rows=costs().filter(r=>r.areaId===id);
     const plots=state.plants.filter(p=>area.plantIds.includes(p.id));
-    const meta=[['Propriedade',farmName(area.farm)],['Posse',area.nature||'A informar'],['Arrendamento',area.lease],
+    const meta=[['Propriedade',farmName(area.farm)],['Observações',area.notes],['Posse',area.nature||'A informar'],['Arrendamento',area.lease],
       ['Talhão e safra',plots.map(p=>[p.name,p.season].filter(Boolean).join(' · ')).join(', ')]];
     const coords=area.points.length?'<details><summary>Coordenadas confirmadas</summary><pre>'+esc(pointText(area.points))+'</pre></details>':'<p>Localização pendente. As coordenadas podem ser incluídas ao editar a área.</p>';
     frame(area.name,'<div class="am-body"><div class="am-actions">'+btn('Todas as áreas','all')+(canManage()?btn('Editar área','edit',id,true):'')+'</div><dl class="am-meta">'+
@@ -1273,6 +1275,7 @@ function rentAgenda(){
     const options=(items, selected)=>items.map(([key,value])=>opt(key,value,selected)).join('');
     frame(original?'Editar área':'Cadastrar área','<form class="am-body am-form"><div class="am-fields">'+
       '<label>Nome da área<input required name="name" maxlength="120" value="'+esc(draft.name)+'"></label>'+
+      '<label class="am-wide">Observações da localização<textarea name="notes" maxlength="2000" rows="3" placeholder="Ex.: Entrada pela porteira norte">'+esc(draft.notes||'')+'</textarea></label>'+
       '<label>Propriedade<select required name="farm">'+opt('','Escolha a propriedade',draft.farm)+options(state.farms.map(f=>[f.id,f.name]),draft.farm)+'</select></label>'+
       '<label>Talhão e safra<select name="plant">'+plotOptions(draft.farm,draft.plant)+'</select></label>'+
       '<label>Posse<select name="nature">'+options([['','A informar'],['Própria','Própria'],['Arrendada','Arrendada'],['Parceria','Parceria'],['Outra','Outra']],draft.nature)+'</select></label>'+
@@ -1386,8 +1389,8 @@ function rentAgenda(){
       const data=new FormData(e.target), value=k=>String(data.get(k)||'').trim();
       const name=value('name'), farmId=value('farm'), plantId=value('plant'), geometry=value('geometry');
       if(!name) throw Error('Informe o nome da área.');
-      if(!Object.hasOwn(typeNames,geometry)) throw Error('Confira o tipo de localização.');
       if(geometry==='line')throw Error('Para salvar uma divisa, escolha Limite da área.');
+      if(!Object.hasOwn(typeNames,geometry)) throw Error('Confira o tipo de localização.');
       const id=draft.id||uid();
       const points=readPoints(value('points').replaceAll('−','-'),geometry);
       mutate(next=>{
@@ -1399,7 +1402,7 @@ function rentAgenda(){
         if(list.some(a=>a.id!==id && a.farm===farmId && sameName(name,a.name))) throw Error('Já existe uma área com esse nome nesta propriedade.');
         const old=list.find(a=>a.id===id);
         const area={id,name,farm:farmId,plant:plantId,plantIds:plot?plots.filter(p=>p.farm===farmId&&sameName(plot.name,p.name)).map(p=>p.id):[],
-          nature:value('nature'),lease:value('lease'),geometry,points};
+          nature:value('nature'),lease:value('lease'),notes:value('notes'),geometry,points};
         const saved=next.mapAreas ||= [];
         const index=saved.findIndex(r=>r.id===id);
         if(index<0) saved.push(area); else saved[index]=area;

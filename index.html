@@ -1122,10 +1122,10 @@ function rentAgenda(){
     dialog.scrollTop=0;
     find('#area-map-title').focus({preventScroll:true});
   }
-  const mapBox = '<div class="am-canvas" aria-label="Mapa das áreas" data-map-canvas></div><p class="am-basemap" role="status" data-map-basemap></p>';
+  const mapBox = '<label>Fundo do mapa <select data-map-layer><option value="sat">Satélite</option><option value="road">Estradas</option></select></label><div class="am-canvas" aria-label="Mapa das áreas" data-map-canvas></div><p class="am-basemap" role="status" data-map-basemap></p>';
   const textNode = text => { const node=document.createElement('span'); node.textContent=text; return node; };
   function shape(points, geometry) {
-    const style = { color:'#174a3c', weight:3, fillColor:'#d59e43', fillOpacity:.55 };
+    const style = { color:'#ffb800', weight:3, fillColor:'#d59e43', fillOpacity:.15 };
     if (geometry==='polygon' && points.length>2) return L.polygon(points,style);
     if (points.length>1) return L.polyline(points,style);
     if (points.length===1) return L.circleMarker(points[0],{...style,radius:8});
@@ -1136,9 +1136,24 @@ function rentAgenda(){
     map=L.map(box,{scrollWheelZoom:false}).setView([-14,-54],4);
     const tiles=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,
       referrerPolicy:'strict-origin-when-cross-origin',attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'});
-    let failed=false;
-    tiles.on('loading',()=>{failed=false;}).on('tileerror',()=>{failed=true;message.textContent='Sem imagem de fundo. Os pontos e coordenadas continuam disponíveis.';})
-      .on('load',()=>{if(!failed)message.textContent='';}).addTo(map);
+    const satellite=L.tileLayer('https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{
+      maxZoom:19,attribution:'<a href="https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer">Esri World Imagery e colaboradores</a>'});
+    const selector=find('[data-map-layer]');
+    for(const layer of [satellite,tiles]){
+      let failed=false;
+      layer.on('loading',()=>{failed=false;message.textContent='Carregando mapa…';})
+        .on('load',()=>{if(!failed && map?.hasLayer(layer)) message.textContent=layer===satellite?'Use a imagem como referência. Confira as divisas antes de salvar.':'';})
+        .on('tileerror',()=>{
+          if(!map?.hasLayer(layer))return;
+          failed=true;
+          message.textContent=layer===satellite?'Falha na imagem de satélite. Diminua o zoom ou escolha Estradas.':'Falha no mapa de estradas. Verifique a conexão.';
+        });
+    }
+    let active=satellite.addTo(map);
+    selector.onchange=()=>{
+      map.removeLayer(active);
+      active=(selector.value==='sat'?satellite:tiles).addTo(map);
+    };
     const bounds=[];
     for (const area of list) {
       if (!area.points?.length) continue;

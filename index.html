@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#102636"><title>Agromays Farm Control · Esboço</title><style>:root{font:16px/1.42 "Segoe UI",system-ui,sans-serif;color:#1c332b;background:#f6f5ef;--pine:#193f32;--gold:#edbb42;--line:#d4ddd0;--muted:#53665b;--card:#fffef9}
+<html lang="pt-BR" data-version="2026.12.15"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#102636"><title>Agromays Farm Control · Esboço</title><style>:root{font:16px/1.42 "Segoe UI",system-ui,sans-serif;color:#1c332b;background:#f6f5ef;--pine:#193f32;--gold:#edbb42;--line:#d4ddd0;--muted:#53665b;--card:#fffef9}
 *{box-sizing:border-box}body{margin:0}button,select,input,textarea{font:inherit}button{cursor:pointer}button,a,input,select,textarea,summary{touch-action:manipulation}button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid #b68426;outline-offset:2px}button[disabled]{cursor:default;opacity:.65}
 .skip{position:absolute;left:10px;top:-80px;background:white;padding:12px;z-index:8}.skip:focus{top:8px}
 .shell{display:grid;grid-template-columns:230px minmax(0,1fr);min-height:100vh}.mobile{display:none}aside{background:var(--pine);color:white;padding:25px 16px;display:flex;flex-direction:column;gap:24px}.brand{display:flex;align-items:center;gap:11px;font-size:.83rem;color:#d8e6d6}.brand img{width:46px;height:46px;border-radius:50%}.brand strong{display:block;font-size:1.18rem;color:#fff}.foot{font-size:.78rem;color:#c7d9ca;margin-top:auto;border-top:1px solid #4b6b58;padding-top:14px}nav small{display:block;margin:14px 8px 4px;color:#b9cfbd;font-size:.73rem}nav button{display:block;background:transparent;color:inherit;text-align:left;width:100%;border:0;border-radius:7px;padding:9px 10px;min-height:38px}nav button[aria-current=page],nav button:hover{background:#355a47;color:white}
@@ -1126,7 +1126,11 @@ function rentAgenda(){
     dialog.scrollTop=0;
     find('#area-map-title').focus({preventScroll:true});
   }
-  const mapBox = '<label>Fundo do mapa <select data-map-layer><option value="sat">Satélite</option><option value="road">Estradas</option></select></label><div class="am-canvas" aria-label="Mapa das áreas" data-map-canvas></div><p class="am-basemap" role="status" data-map-basemap></p>';
+  const mapBox = '<label>Fundo do mapa <select data-map-layer><option value="hybrid">Satélite com estradas e nomes</option><option value="sat">Somente satélite</option><option value="road">Estradas, cidades e rios</option></select></label>'+
+    '<div class="am-actions"><button type="button" data-map-toggle>Ver estradas, cidades e rios</button>'+
+    '<button type="button" data-map-center>Centralizar pelo GPS sem marcar ponto</button></div>'+
+    '<div class="am-canvas" aria-label="Mapa das áreas" data-map-canvas></div><p class="am-basemap" role="status" data-map-basemap></p>'+
+    '<p class="am-basemap" role="status" data-map-reference></p>';
   const textNode = text => { const node=document.createElement('span'); node.textContent=text; return node; };
   // Plano local WGS84 na latitude média, para estimar medidas de talhões.
   function measure(points,geometry) {
@@ -1186,6 +1190,13 @@ function rentAgenda(){
     const satellite=L.tileLayer('https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{
       maxZoom:19,attribution:'<a href="https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer">Esri World Imagery e colaboradores</a>'});
     const selector=find('[data-map-layer]');
+    const reference=find('[data-map-reference]');
+    const overlays=['World_Transportation','World_Boundaries_and_Places'].map((name,i)=>
+      L.tileLayer('https://services.arcgisonline.com/ArcGIS/rest/services/Reference/'+name+'/MapServer/tile/{z}/{y}/{x}',{
+        maxZoom:19,zIndex:2+i,attribution:'Esri, HERE, Garmin e colaboradores'
+      }).on('tileerror',()=>{
+        if(selector.value==='hybrid')reference.textContent='Algumas estradas ou nomes não carregaram. Tente a opção Estradas.';
+      }));
     for(const layer of [satellite,tiles]){
       let failed=false;
       layer.on('loading',()=>{failed=false;message.textContent='Carregando mapa…';})
@@ -1196,11 +1207,31 @@ function rentAgenda(){
           message.textContent=layer===satellite?'Falha na imagem de satélite. Diminua o zoom ou escolha Estradas.':'Falha no mapa de estradas. Verifique a conexão.';
         });
     }
+    const toggle=find('[data-map-toggle]');
+    let previous='hybrid';
+    toggle.onclick=()=>{
+      selector.value=selector.value==='road'?previous:'road';
+      selector.onchange();
+    };
     let active=satellite.addTo(map);
     selector.onchange=()=>{
-      map.removeLayer(active);
-      active=(selector.value==='sat'?satellite:tiles).addTo(map);
+      const next=selector.value==='road'?tiles:satellite;
+      if(next!==active){
+        map.removeLayer(active);
+        active=next.addTo(map);
+      }
+      const hybrid=selector.value==='hybrid';
+      if(next===satellite)previous=selector.value;
+      toggle.textContent=next===tiles?'Voltar ao satélite':'Ver estradas, cidades e rios';
+      reference.textContent=next===tiles?'Afaste para ver cidades. Aproxime para ler nomes de rios e estradas onde houver cobertura.':
+        hybrid?'Para localizar um rio, toque em “Ver estradas, cidades e rios”. As divisas são desenhadas por você.':'';
+      for(const overlay of overlays){
+        if(hybrid)overlay.addTo(map);
+        else map.removeLayer(overlay);
+      }
     };
+    selector.onchange();
+    find('[data-map-center]').onclick=()=>gps(true);
     const bounds=[];
     for (const area of list) {
       if (!area.points?.length) continue;
@@ -1224,7 +1255,7 @@ function rentAgenda(){
     const metrics=canManage()?'<section class="am-cost"><h3>Custos de todas as áreas</h3><dl><div><dt>Total apurado</dt><dd>'+money(total(rows))+'</dd></div><div><dt>Com área definida</dt><dd>'+money(total(assigned))+'</dd></div><div><dt>Sem área definida</dt><dd>'+money(total(missing))+'</dd></div></dl>'+pending(rows)+'</section>':'';
     const cards=list.map(a=>'<li><button type="button" data-map-act="detail" data-map-arg="'+esc(a.id)+'"><strong>'+esc(a.name)+'</strong><span>'+esc(farmName(a.farm))+' · '+(a.points.length?typeNames[a.geometry]:'Localização pendente')+'</span>'+
       (canManage()?'<b>'+money(total(rows.filter(r=>r.areaId===a.id)))+'</b>':'')+'</button></li>').join('');
-    frame('Mapa e áreas','<div class="am-body">'+mapBox+metrics+'<div class="am-subhead"><h3>Áreas cadastradas</h3>'+(canManage()?btn('Cadastrar área','edit','',true):'')+'</div>'+
+    frame('Mapa e áreas','<div class="am-body">'+mapBox+'<small>Demonstração · v'+esc(document.documentElement.dataset.version)+'</small>'+metrics+'<div class="am-subhead"><h3>Áreas cadastradas</h3>'+(canManage()?btn('Cadastrar área','edit','',true):'')+'</div>'+
       '<ul class="am-list">'+(cards||'<li>Nenhuma área cadastrada.</li>')+'</ul>'+(canManage()&&missing.length?'<details><summary>Ver lançamentos sem área</summary>'+entryList(missing)+'</details>':'')+'</div>');
     showMap(list);
   }
@@ -1311,17 +1342,19 @@ function rentAgenda(){
       status(points.length+' ponto(s) no cadastro.');
     } catch(error) { status(error.message); }
   }
-  function gps() {
-    if (!draft || !canManage() || draft.geometry==='none') return;
-    if(!navigator.geolocation) return status('GPS indisponível neste navegador. Você pode digitar as coordenadas.');
+  function gps(centerOnly=false) {
+    if (!centerOnly && (!draft || !canManage() || draft.geometry==='none')) return;
+    const report=centerOnly?text=>{find('[data-map-reference]').textContent=text;}:status;
+    if(!navigator.geolocation) return report('GPS indisponível neste navegador.');
     const request=++gpsRequest;
-    status('Aguardando a localização do aparelho…');
+    report('Aguardando a localização do aparelho…');
     navigator.geolocation.getCurrentPosition(position=>{
-      if(request!==gpsRequest || !dialog.open || !draft || !canManage()) return;
+      if(request!==gpsRequest || !dialog.open || (!centerOnly && (!draft || !canManage()))) return;
       const point=[position.coords.latitude,position.coords.longitude];
-      appendPoint(point);
+      if(centerOnly)report('Mapa centralizado. Nenhum ponto foi adicionado.');
+      else appendPoint(point);
       map?.setView(point,16);
-    },()=>{if(request===gpsRequest)status('Localização indisponível. Permita o GPS ou digite as coordenadas.');},
+    },()=>{if(request===gpsRequest)report('Localização indisponível. Permita o GPS ou mova o mapa manualmente.');},
     {enableHighAccuracy:true, timeout:15000, maximumAge:0});
   }
   function change(e) {
@@ -1463,7 +1496,7 @@ function rentAgenda(){
    const manager=active?.role==='admin'?button('Cadastrar colaborador','sessionRegister','colaborador'):'';
    const choice=examples.filter(p=>p.id!==active?.id).map(p=>button('Entrar como '+p.name.toLocaleLowerCase('pt-BR'),'sessionExample',p.id)).join('');
    const listing=active?.role==='admin'&&available.length?panel('Contas deste aparelho',facts(available.map(p=>[p.name,labels[p.role]+' · '+p.login]))):'';
-   modal('Acesso ao Farm Control',self+'<p>Os perfis e registros deste esboço ficam neste navegador.</p><div class="actions">'+access+manager+(active?button('Sair da conta','sessionLogout'):'')+'</div>'+panel('Experimentar com dados fictícios','<div class="actions">'+choice+'</div>')+listing);
+   modal('Acesso ao Farm Control',self+'<p>Demonstração v'+esc(document.documentElement.dataset.version)+'. Os dados ficam neste navegador.</p><div class="actions">'+access+manager+(active?button('Sair da conta','sessionLogout'):'')+'</div>'+panel('Experimentar com dados fictícios','<div class="actions">'+choice+'</div>')+listing);
  }
  function requireActor(){
    const active=current();if(active)return active;
